@@ -107,6 +107,8 @@ final class DirectoryTaskTest extends TestCase
         $this->assertSame(1000, $target->discussion_id);
         $this->assertSame(5000, $target->first_post_id);
         $this->assertSame('5-news', $target->tag_slug);
+        $this->assertSame(['tags' => 'name,slug'], $this->actions->listTagQueries[0]['fields'] ?? null);
+        $this->assertSame(['discussions' => 'title'], $this->actions->discussionListQueries[0]['fields'] ?? null);
 
         $stableBody = (new TocBuilder())->build([
             ['id' => 2, 'title' => 'Beta'],

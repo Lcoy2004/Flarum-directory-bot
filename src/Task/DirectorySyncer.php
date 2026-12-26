@@ -195,7 +195,12 @@ final class DirectorySyncer
                         $this->actions->editDiscussionContent($actor, $discussionId, $content),
                         0,
                     );
-                } catch (BotActionFailed) {
+                } catch (BotActionFailed $fallback) {
+                    if ($this->isMissingError($fallback)
+                        && $this->actions->findDiscussion($actor, $discussionId) === null) {
+                        return ['exists' => false, 'firstPostId' => null];
+                    }
+
                     throw $e;
                 }
             }
@@ -237,7 +242,8 @@ final class DirectorySyncer
     {
         $message = $e->getMessage();
 
-        return str_contains($message, '[404]')
+        // 兼容 JSON:API errors（[404]）与非 JSON:API 的 HTTP 404 响应。
+        return preg_match('/\b404\b/', $message) === 1
             || str_contains($message, '不存在')
             || str_contains($message, '已被删除');
     }
@@ -264,6 +270,8 @@ final class DirectorySyncer
         for ($page = 0; $page < self::MAX_PAGES; $page++) {
             $payload = $this->actions->discussionsByTag($actor, $tagSlug, [
                 'page' => ['offset' => $offset, 'limit' => self::PAGE_LIMIT],
+                // 目录只需要标题，避免序列化并传输整份讨论资源。
+                'fields' => ['discussions' => 'title'],
             ]);
 
             $data = $payload['data'] ?? null;

@@ -37,13 +37,7 @@ final class TagCatalog
      */
     public function resolveSourceTags(User $actor, array $references): array
     {
-        $resolved = [];
-
-        foreach ($this->resolveReferences($actor, $references, '目标标签') as $tag) {
-            $resolved[$tag['id']] ??= $tag;
-        }
-
-        return $resolved;
+        return $this->resolveUniqueTags($actor, $references, '目标标签');
     }
 
     /**
@@ -52,17 +46,7 @@ final class TagCatalog
      */
     public function resolveExtraTagIds(User $actor, array $references): array
     {
-        $ids = [];
-        $seen = [];
-
-        foreach ($this->resolveReferences($actor, $references, '附加标签') as $tag) {
-            if (! isset($seen[$tag['id']])) {
-                $seen[$tag['id']] = true;
-                $ids[] = $tag['id'];
-            }
-        }
-
-        return $ids;
+        return array_keys($this->resolveUniqueTags($actor, $references, '附加标签'));
     }
 
     /**
@@ -102,6 +86,21 @@ final class TagCatalog
         }
 
         return array_values(array_unique(array_merge($currentIds, $oldIds)));
+    }
+
+    /**
+     * @param list<string> $references
+     * @return array<int, array{id: int, slug: string, name: string}> 按标签 ID 去重并保留首次出现的顺序
+     */
+    private function resolveUniqueTags(User $actor, array $references, string $label): array
+    {
+        $resolved = [];
+
+        foreach ($this->resolveReferences($actor, $references, $label) as $tag) {
+            $resolved[$tag['id']] ??= $tag;
+        }
+
+        return $resolved;
     }
 
     /**
@@ -161,6 +160,8 @@ final class TagCatalog
 
         $payload = $this->actions->listTags($actor, [
             'page' => ['limit' => 50],
+            // 只需要名称与 slug 用于解析配置，减少标签列表响应体积。
+            'fields' => ['tags' => 'name,slug'],
         ]);
         $rows = is_array($payload['data'] ?? null) ? $payload['data'] : [];
         $index = [];

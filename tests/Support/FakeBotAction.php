@@ -19,6 +19,12 @@ final class FakeBotAction extends BotAction
     /** @var array<string, array<int, array{id: int, title: string}>> slug => 讨论列表 */
     public array $discussionsBySlug = [];
 
+    /** @var array<int, array<string, mixed>> 已发出的标签列表查询参数 */
+    public array $listTagQueries = [];
+
+    /** @var array<int, array<string, mixed>> 已发出的按标签讨论查询参数 */
+    public array $discussionListQueries = [];
+
     /** @var array<int, bool> 仍然存在的讨论 ID */
     public array $existingDiscussionIds = [];
 
@@ -58,6 +64,7 @@ final class FakeBotAction extends BotAction
     public function listTags(User $actor, array $queryParams = []): array
     {
         $this->listTagsCalls++;
+        $this->listTagQueries[] = $queryParams;
 
         $unique = [];
 
@@ -71,6 +78,7 @@ final class FakeBotAction extends BotAction
     public function discussionsByTag(User $actor, string $tagSlug, array $queryParams = []): array
     {
         $this->discussionListCalls++;
+        $this->discussionListQueries[] = $queryParams;
 
         $all = $this->discussionsBySlug[$tagSlug] ?? [];
         $offset = (int) ($queryParams['page']['offset'] ?? 0);
