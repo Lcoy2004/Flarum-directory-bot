@@ -107,6 +107,7 @@ final class DirectoryTaskTest extends TestCase
         $this->assertSame(1000, $target->discussion_id);
         $this->assertSame(5000, $target->first_post_id);
         $this->assertSame('5-news', $target->tag_slug);
+        $this->assertSame(hash('sha256', '5'), $target->tag_signature);
         $this->assertSame(['tags' => 'name,slug'], $this->actions->listTagQueries[0]['fields'] ?? null);
         $this->assertSame(['discussions' => 'title'], $this->actions->discussionListQueries[0]['fields'] ?? null);
 
@@ -294,6 +295,101 @@ final class DirectoryTaskTest extends TestCase
         $this->assertCount(1, $this->actions->started);
         $this->assertSame('新闻目录', $this->actions->started[0]['title']);
         $this->assertSame([5, 8], $this->actions->started[0]['tag_ids']);
+    }
+
+    public function test_syncs_directory_tags_when_configuration_changes(): void
+    {
+        $this->actions->tags['meta'] = $this->tagResource(8, '8-meta', '元数据');
+        $this->actions->discussionsBySlug['5-news'] = [
+            ['id' => 1, 'title' => 'Alpha'],
+        ];
+
+        $this->task->execute($this->context(), $this->actor);
+        $this->assertSame(hash('sha256', '5'), $this->targets->find(7, 'directory-bot', 5)?->tag_signature);
+
+        // 配置未变化：不额外读取或写入讨论标签。
+        $this->task->execute($this->context(), $this->actor);
+        $this->assertSame(0, $this->actions->discussionTagCalls);
+        $this->assertCount(0, $this->actions->tagUpdates);
+
+        // 仅新增附加标签：目录内容未变则只同步标签，不编辑帖子、不新开讨论。
+        $this->task->execute($this->context(['directory_tag' => 'meta']), $this->actor);
+
+        $this->assertCount(1, $this->actions->tagUpdates);
+        $this->assertSame(1000, $this->actions->tagUpdates[0]['discussion_id']);
+        $this->assertSame([5, 8], $this->actions->tagUpdates[0]['tag_ids']);
+        $this->assertCount(0, $this->actions->edited);
+        $this->assertCount(1, $this->actions->started);
+        $this->assertSame(hash('sha256', '5,8'), $this->targets->find(7, 'directory-bot', 5)?->tag_signature);
+
+        // 标签已对齐后再次执行，不再重复请求讨论标签。
+        $tagCalls = $this->actions->discussionTagCalls;
+        $this->task->execute($this->context(['directory_tag' => 'meta']), $this->actor);
+        $this->assertSame($tagCalls, $this->actions->discussionTagCalls);
+        $this->assertCount(1, $this->actions->tagUpdates);
+    }
+
+    public function test_hidden_directory_discussion_is_not_recreated(): void
+    {
+        $this->actions->discussionsBySlug['5-news'] = [
+            ['id' => 1, 'title' => 'Alpha'],
+        ];
+        $this->task->execute($this->context(), $this->actor);
+        $this->assertCount(1, $this->actions->started);
+
+        // 模拟目录讨论被隐藏后机器人不可见。
+        $this->actions->existingDiscussionIds[1000] = false;
+        $listCalls = $this->actions->discussionListCalls;
+
+        $this->task->execute($this->eventContext(Hidden::class, 1000), $this->actor);
+
+        $this->assertCount(1, $this->actions->started, '被隐藏的目录讨论不应被重建为重复目录');
+        $this->assertSame($listCalls, $this->actions->discussionListCalls);
+    }
+
+    public function test_legacy_target_without_tag_signature_avoids_unnecessary_tag_patch(): void
+    {
+        $this->actions->discussionsBySlug['5-news'] = [
+            ['id' => 1, 'title' => 'Alpha'],
+        ];
+
+        $this->task->execute($this->context(), $this->actor);
+
+        $target = $this->targets->find(7, 'directory-bot', 5);
+        $this->assertNotNull($target);
+        $target->tag_signature = null;
+
+        $this->task->execute($this->context(), $this->actor);
+
+        $this->assertSame(1, $this->actions->discussionTagCalls);
+        $this->assertCount(0, $this->actions->tagUpdates, '实际标签已匹配时不应 PATCH 讨论标签');
+        $this->assertSame(hash('sha256', '5'), $target->tag_signature);
+    }
+
+    public function test_numeric_config_event_for_unrelated_tag_skips_tag_list(): void
+    {
+        $this->actions->discussionsBySlug['5-news'] = [
+            ['id' => 1, 'title' => 'Alpha'],
+        ];
+
+        $config = ['tag' => '5'];
+        $this->task->execute($this->context($config), $this->actor);
+        $this->assertCount(1, $this->actions->started);
+
+        $this->actions->existingDiscussionIds[99] = true;
+        $this->actions->discussionTagsById[99] = [$this->tagResource(9, '9-else', '其他')];
+        $listTagCalls = $this->actions->listTagsCalls;
+        $listDiscussionCalls = $this->actions->discussionListCalls;
+
+        $this->task->execute($this->eventContext(Posted::class, 99, $config, [
+            'target_id' => 99,
+            'post_number' => 1,
+        ]), $this->actor);
+
+        $this->assertSame($listTagCalls, $this->actions->listTagsCalls, '无关标签事件不应再拉取标签列表');
+        $this->assertSame($listDiscussionCalls, $this->actions->discussionListCalls);
+        $this->assertCount(1, $this->actions->started);
+        $this->assertCount(0, $this->actions->edited);
     }
 
     public function test_start_discussion_tag_count_failure_adds_hint(): void
@@ -491,6 +587,18 @@ final class DirectoryTaskTest extends TestCase
             'event' => 'cron',
             'target_id' => 0,
         ]));
+
+        $reply = [
+            'trigger' => 'event',
+            'event' => Posted::class,
+            'post_number' => 2,
+            'bot_user_id' => 7,
+        ];
+        $this->assertSame('directory-bot|7|reply', $this->task->dedupeKey($reply));
+        $this->assertSame(
+            'directory-bot|7|reply',
+            $this->task->dedupeKey(['post_number' => 99, 'discussion_id' => 123] + $reply),
+        );
     }
 
     public function test_build_context_extracts_scalar_fields_from_events(): void

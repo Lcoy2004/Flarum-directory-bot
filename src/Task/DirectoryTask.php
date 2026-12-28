@@ -218,7 +218,17 @@ final class DirectoryTask extends AbstractBotTaskType
         $eventClass = (string) ($context['event'] ?? '');
         $isReply = $eventClass === Posted::class && (int) ($context['post_number'] ?? 0) > 1;
 
-        $payload = json_encode($isReply ? ['reply'] : [
+        // 回复永远不会改变目录，同一机器人只保留一条永久去重键，
+        // 避免论坛活跃时每分钟都产生一次无意义的队列任务与运行记录。
+        if ($isReply) {
+            return implode('|', [
+                $this->getKey(),
+                (int) ($context['bot_user_id'] ?? 0),
+                'reply',
+            ]);
+        }
+
+        $payload = json_encode([
             $eventClass,
             (string) ($context['target_id'] ?? '0'),
             (string) ($context['discussion_id'] ?? '0'),
@@ -244,14 +254,25 @@ final class DirectoryTask extends AbstractBotTaskType
 
         $config = DirectoryConfig::fromContext($context);
         $catalog = new TagCatalog($this->actions);
+
+        // 事件触发时只重建受影响标签的目录，避免所有标签全量刷新。
+        $affectedTagIds = $catalog->affectedTagIds($actor, $context);
+
+        if ($affectedTagIds !== null) {
+            $configuredIds = $this->numericTagIds($config->tags);
+
+            // 配置全部为数字标签 ID 时，先做本地交集判断：事件与目标标签
+            // 无关就直接返回，连解析标签列表的 GET /tags 也省掉。
+            if ($configuredIds !== null && array_intersect($configuredIds, $affectedTagIds) === []) {
+                return;
+            }
+        }
+
         $sourceTags = $catalog->resolveSourceTags($actor, $config->tags);
 
         if ($sourceTags === []) {
             throw new BotActionFailed('配置项 tag 未包含有效标签：请在后台重新选择目标标签。');
         }
-
-        // 事件触发时只重建受影响标签的目录，避免所有标签全量刷新。
-        $affectedTagIds = $catalog->affectedTagIds($actor, $context);
 
         if ($affectedTagIds !== null) {
             $sourceTags = array_intersect_key($sourceTags, array_flip($affectedTagIds));
@@ -261,9 +282,9 @@ final class DirectoryTask extends AbstractBotTaskType
             }
         }
 
-        $eventDiscussionId = ($context['trigger'] ?? null) === 'event'
-            ? (int) ($context['discussion_id'] ?? 0)
-            : 0;
+        $isEvent = ($context['trigger'] ?? null) === 'event';
+        $eventDiscussionId = $isEvent ? (int) ($context['discussion_id'] ?? 0) : 0;
+        $eventClass = $isEvent ? (string) ($context['event'] ?? '') : null;
 
         $this->syncer->sync(
             $actor,
@@ -274,6 +295,7 @@ final class DirectoryTask extends AbstractBotTaskType
             $this->baseUrl($config->baseUrl),
             $this->timestamp($config->timezone),
             $eventDiscussionId,
+            $eventClass,
         );
     }
 
@@ -288,6 +310,31 @@ final class DirectoryTask extends AbstractBotTaskType
         }
 
         return (int) ($context['post_number'] ?? 0) > 1;
+    }
+
+    /**
+     * 配置项全部为数字标签 ID 时返回 ID 列表；包含 slug/名称时返回 null。
+     *
+     * @param list<string> $references
+     * @return list<int>|null
+     */
+    private function numericTagIds(array $references): ?array
+    {
+        if ($references === []) {
+            return null;
+        }
+
+        $ids = [];
+
+        foreach ($references as $reference) {
+            if (! ctype_digit($reference) || (int) $reference <= 0) {
+                return null;
+            }
+
+            $ids[] = (int) $reference;
+        }
+
+        return array_values(array_unique($ids));
     }
 
     private function baseUrl(string $configured): string

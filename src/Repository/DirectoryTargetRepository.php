@@ -52,6 +52,7 @@ class DirectoryTargetRepository
         string $signature,
         ?int $firstPostId = null,
         ?DirectoryTarget $target = null,
+        ?string $tagSignature = null,
     ): DirectoryTarget {
         // 同步流程已持有目标记录时直接复用，省掉一次按主键条件查询。
         $target ??= $this->find($botUserId, $taskKey, $tagId);
@@ -67,6 +68,7 @@ class DirectoryTargetRepository
         $target->discussion_id = $discussionId;
         $target->signature = $signature;
         $target->first_post_id = $firstPostId;
+        $target->tag_signature = $tagSignature;
 
         $target->save();
 

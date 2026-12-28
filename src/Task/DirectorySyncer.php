@@ -13,6 +13,7 @@ declare(strict_types=1);
 
 namespace Lcoy\DirectoryBot\Task;
 
+use Flarum\Discussion\Event\Hidden;
 use Flarum\User\User;
 use Lcoy\BotPlatform\Action\BotAction;
 use Lcoy\BotPlatform\Action\BotActionFailed;
@@ -50,6 +51,7 @@ final class DirectorySyncer
         string $baseUrl,
         string $updatedAt,
         int $eventDiscussionId = 0,
+        ?string $eventClass = null,
     ): void {
         // 同一机器人任务的所有目录讨论都从条目里排除，避免多标签目录互相收录。
         $targetsByTag = [];
@@ -64,8 +66,15 @@ final class DirectorySyncer
         }
 
         foreach ($sourceTags as $tagId => $tag) {
+            $tagIds = array_values(array_unique(array_merge([$tagId], $extraTagIds)));
+            $tagSignature = $this->tagSignature($tagIds);
             $target = $targetsByTag[$tagId] ?? null;
             $existingId = $target?->discussion_id !== null ? (int) $target->discussion_id : 0;
+
+            // 目录讨论被版主隐藏时尊重隐藏状态，不重建重复目录。
+            if ($existingId > 0 && $eventDiscussionId === $existingId && $eventClass === Hidden::class) {
+                continue;
+            }
 
             // 目录讨论自身被删除时，事件里拿到的是该讨论 ID；先确认是否仍存在。
             if ($existingId > 0 && $eventDiscussionId === $existingId) {
@@ -84,8 +93,30 @@ final class DirectorySyncer
                 $updatedAt,
             );
 
-            // 内容未变化：不 GET、不编辑、不新开帖。
+            // 附加标签配置或目录讨论标签被改动时，按配置的标签集合纠正一次；
+            // 未变化时不发额外请求。
+            if ($existingId > 0 && $target !== null && $target->tag_signature !== $tagSignature) {
+                if (! $this->syncTags($actor, $existingId, $tagIds)) {
+                    $existingId = 0;
+                }
+            }
+
+            // 内容未变化：不 GET、不编辑、不新开帖；仅有标签变更时只记录新指纹。
             if ($existingId > 0 && $target !== null && $target->signature === $toc['signature']) {
+                if ($target->tag_signature !== $tagSignature) {
+                    $this->targets->save(
+                        $botUserId,
+                        DirectoryConfig::TASK_KEY,
+                        $tagId,
+                        $tag['slug'],
+                        $existingId,
+                        $toc['signature'],
+                        $target->first_post_id !== null ? (int) $target->first_post_id : null,
+                        $target,
+                        $tagSignature,
+                    );
+                }
+
                 continue;
             }
 
@@ -102,6 +133,7 @@ final class DirectorySyncer
                         $toc['signature'],
                         $edit['firstPostId'],
                         $target,
+                        $tagSignature,
                     );
 
                     $this->log->info(sprintf(
@@ -116,7 +148,6 @@ final class DirectorySyncer
             }
 
             $title = $this->title($config->title, $tag['name']);
-            $tagIds = array_values(array_unique(array_merge([$tagId], $extraTagIds)));
 
             try {
                 $created = $this->actions->startDiscussion($actor, $title, $toc['content'], [], $tagIds);
@@ -147,6 +178,7 @@ final class DirectorySyncer
                 $toc['signature'],
                 $firstPostId > 0 ? $firstPostId : null,
                 $target,
+                $tagSignature,
             );
 
             $excludedDiscussionIds[$discussionId] = true;
@@ -246,6 +278,61 @@ final class DirectorySyncer
         return preg_match('/\b404\b/', $message) === 1
             || str_contains($message, '不存在')
             || str_contains($message, '已被删除');
+    }
+
+    /**
+     * 把目录讨论的标签集合对齐为配置要求。
+     *
+     * @param list<int> $desiredTagIds
+     * @return bool false 表示目录讨论已不可见/不存在，需要重建
+     */
+    private function syncTags(User $actor, int $discussionId, array $desiredTagIds): bool
+    {
+        $rows = $this->actions->discussionTags($actor, $discussionId);
+
+        if ($rows === null) {
+            return false;
+        }
+
+        $current = [];
+
+        foreach ($rows as $row) {
+            $id = is_array($row) ? (int) ($row['id'] ?? 0) : 0;
+
+            if ($id > 0) {
+                $current[] = $id;
+            }
+        }
+
+        $current = array_values(array_unique($current));
+        $desired = array_values(array_unique(array_map('intval', $desiredTagIds)));
+        $currentSorted = $current;
+        $desiredSorted = $desired;
+        sort($currentSorted, SORT_NUMERIC);
+        sort($desiredSorted, SORT_NUMERIC);
+
+        if ($currentSorted !== $desiredSorted) {
+            $this->actions->tagDiscussion($actor, $discussionId, $desired);
+
+            $this->log->info(sprintf(
+                '[directory-bot] 已同步目录讨论 #%d 的标签（%s）。',
+                $discussionId,
+                implode(', ', $desired),
+            ));
+        }
+
+        return true;
+    }
+
+    /**
+     * @param list<int> $tagIds
+     */
+    private function tagSignature(array $tagIds): string
+    {
+        $ids = array_values(array_unique(array_map('intval', $tagIds)));
+        sort($ids, SORT_NUMERIC);
+
+        return hash('sha256', implode(',', $ids));
     }
 
     private function title(string $template, string $tagName): string

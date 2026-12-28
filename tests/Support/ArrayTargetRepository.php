@@ -42,6 +42,7 @@ final class ArrayTargetRepository extends DirectoryTargetRepository
         string $signature,
         ?int $firstPostId = null,
         ?DirectoryTarget $target = null,
+        ?string $tagSignature = null,
     ): DirectoryTarget {
         $target ??= $this->find($botUserId, $taskKey, $tagId) ?? new DirectoryTarget();
 
@@ -52,6 +53,7 @@ final class ArrayTargetRepository extends DirectoryTargetRepository
         $target->discussion_id = $discussionId;
         $target->signature = $signature;
         $target->first_post_id = $firstPostId;
+        $target->tag_signature = $tagSignature;
 
         $this->targets[$this->key($botUserId, $taskKey, $tagId)] = $target;
 

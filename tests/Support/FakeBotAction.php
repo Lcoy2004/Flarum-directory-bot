@@ -40,6 +40,11 @@ final class FakeBotAction extends BotAction
     /** @var array<int, array{discussion_id: int, post_id: int, content: string}> */
     public array $edited = [];
 
+    /** @var array<int, array{discussion_id: int, tag_ids: array<int, int>}> */
+    public array $tagUpdates = [];
+
+    public int $discussionTagCalls = 0;
+
     public int $discussionLookups = 0;
 
     public int $discussionListCalls = 0;
@@ -134,11 +139,38 @@ final class FakeBotAction extends BotAction
 
     public function discussionTags(User $actor, int $discussionId): ?array
     {
+        $this->discussionTagCalls++;
+
         if (! isset($this->existingDiscussionIds[$discussionId])) {
             return null;
         }
 
         return $this->discussionTagsById[$discussionId] ?? [];
+    }
+
+    public function tagDiscussion(User $actor, int $discussionId, array $tagIds): array
+    {
+        if (! isset($this->existingDiscussionIds[$discussionId])) {
+            throw new BotActionFailed(sprintf('无法修改讨论 #%d 的标签：讨论不存在或不可见。', $discussionId));
+        }
+
+        $normalized = array_map('intval', $tagIds);
+
+        $this->tagUpdates[] = [
+            'discussion_id' => $discussionId,
+            'tag_ids' => $normalized,
+        ];
+        $this->discussionTagsById[$discussionId] = array_map(
+            static fn (int $tagId): array => ['type' => 'tags', 'id' => (string) $tagId],
+            $normalized,
+        );
+
+        return [
+            'data' => [
+                'type' => 'discussions',
+                'id' => (string) $discussionId,
+            ],
+        ];
     }
 
     public function startDiscussion(
@@ -163,6 +195,10 @@ final class FakeBotAction extends BotAction
         ];
         $this->existingDiscussionIds[$id] = true;
         $this->postIdsByDiscussion[$id] = $postId;
+        $this->discussionTagsById[$id] = array_map(
+            static fn (int $tagId): array => ['type' => 'tags', 'id' => (string) $tagId],
+            array_map('intval', $tagIds),
+        );
 
         return [
             'data' => [

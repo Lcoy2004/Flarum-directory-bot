@@ -26,6 +26,7 @@ use Flarum\Database\AbstractModel;
  * @property int|null $discussion_id
  * @property int|null $first_post_id
  * @property string|null $signature
+ * @property string|null $tag_signature
  */
 class DirectoryTarget extends AbstractModel
 {
